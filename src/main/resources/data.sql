@@ -35,6 +35,14 @@ INSERT INTO submission (id, exercise_id, student_id, content, submitted_at, raw_
 INSERT INTO submission (id, exercise_id, student_id, content, submitted_at, raw_points, feedback, graded_at) VALUES (11, 3, 5, 'SELECT ...', '2026-11-17 18:30:00', 27.5, 'Attention aux jointures externes.', '2026-11-22 10:10:00') ON CONFLICT (exercise_id, student_id) DO NOTHING;
 INSERT INTO submission (id, exercise_id, student_id, content, submitted_at) VALUES (12, 3, 6, 'SELECT ...', '2026-11-17 23:50:00') ON CONFLICT (exercise_id, student_id) DO NOTHING;
 
+
+-- Timed exercises (ids 6 and 7)
+INSERT INTO exercise (id, teacher_id, title, description, max_points, deadline, duration_minutes) VALUES (6, 1, 'Quiz Java minuté', 'Répondre aux questions en 30 minutes.', 20, NULL, 30) ON CONFLICT (id) DO NOTHING;
+INSERT INTO exercise (id, teacher_id, title, description, max_points, deadline, duration_minutes) VALUES (7, 2, 'Examen SQL minuté', 'Écrire cinq requêtes en 60 minutes.', 20, '2026-11-20', 60) ON CONFLICT (id) DO NOTHING;
+
+-- Clara opened the SQL exam one day after its deadline and submitted 45 minutes later
+INSERT INTO exercise_start (exercise_id, student_id, started_at) VALUES (7, 3, '2026-11-21 10:00:00') ON CONFLICT DO NOTHING;
+INSERT INTO submission (id, exercise_id, student_id, content, submitted_at, raw_points, feedback, graded_at) VALUES (13, 7, 3, 'SELECT ...', '2026-11-21 10:45:00', 16, 'Bien, mais rendu après l''échéance.', '2026-11-22 09:00:00') ON CONFLICT (exercise_id, student_id) DO NOTHING;
 -- Realign the sequences after inserting explicit ids
 SELECT setval(pg_get_serial_sequence('teacher', 'id'), (SELECT MAX(id) FROM teacher));
 SELECT setval(pg_get_serial_sequence('student', 'id'), (SELECT MAX(id) FROM student));

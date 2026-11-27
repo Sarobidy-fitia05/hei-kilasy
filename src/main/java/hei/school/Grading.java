@@ -26,7 +26,7 @@ public final class Grading {
 
     /** En retard si rendue après le jour d'échéance (règle déjà existante). */
     public static boolean isLate(LocalDate deadline, LocalDateTime submittedAt) {
-        return submittedAt.toLocalDate().isAfter(deadline);
+                return deadline != null && submittedAt.toLocalDate().isAfter(deadline);
     }
 
     /** Nombre de jours de retard entamés, comptés depuis minuit à la fin du jour d'échéance. */
