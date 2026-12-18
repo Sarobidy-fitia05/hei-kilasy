@@ -30,7 +30,8 @@ public class ExerciseController {
             e.setDescription(rs.getString("description"));
             e.setMaxPoints(rs.getDouble("max_points"));
             e.setDeadline(rs.getDate("deadline") == null ? null : rs.getDate("deadline").toLocalDate());
-            e.setDurationMinutes((Integer) rs.getObject("duration_minutes"));
+            int duration = rs.getInt("duration_minutes");
+            e.setDurationMinutes(rs.wasNull() ? null : duration);
             return e;
         });
     }
@@ -45,7 +46,8 @@ public class ExerciseController {
             e.setDescription(rs.getString("description"));
             e.setMaxPoints(rs.getDouble("max_points"));
             e.setDeadline(rs.getDate("deadline") == null ? null : rs.getDate("deadline").toLocalDate());
-            e.setDurationMinutes((Integer) rs.getObject("duration_minutes"));
+            int duration = rs.getInt("duration_minutes");
+            e.setDurationMinutes(rs.wasNull() ? null : duration);
             return e;
         }, id);
         if (found.isEmpty()) {
@@ -60,12 +62,8 @@ public class ExerciseController {
         if (title == null || title.trim().isEmpty()) {
             return ResponseEntity.badRequest().body(Map.of("error", "Le titre est obligatoire"));
         }
-        Integer durationMinutes = null;
-        if (body.get("durationMinutes") != null) {
-            durationMinutes = ((Number) body.get("durationMinutes")).intValue();
-            if (durationMinutes <= 0) {
-                return ResponseEntity.badRequest().body(Map.of("error", "La durée doit être un nombre de minutes positif"));
-            }
+        if (body.get("deadline") == null && body.get("durationMinutes") == null) {
+            return ResponseEntity.badRequest().body(Map.of("error", "Il faut une échéance (format AAAA-MM-JJ), une durée en minutes, ou les deux"));
         }
         LocalDate deadline = null;
         if (body.get("deadline") != null) {
@@ -78,8 +76,12 @@ public class ExerciseController {
                 return ResponseEntity.badRequest().body(Map.of("error", "L'échéance doit être dans le futur"));
             }
         }
-        if (deadline == null && durationMinutes == null) {
-            return ResponseEntity.badRequest().body(Map.of("error", "Il faut une échéance (AAAA-MM-JJ), une durée en minutes, ou les deux"));
+        Integer durationMinutes = null;
+        if (body.get("durationMinutes") != null) {
+            durationMinutes = ((Number) body.get("durationMinutes")).intValue();
+            if (durationMinutes <= 0) {
+                return ResponseEntity.badRequest().body(Map.of("error", "La durée doit être positive"));
+            }
         }
         double maxPoints = 20;
         if (body.get("maxPoints") != null) {
@@ -108,5 +110,44 @@ public class ExerciseController {
         result.put("durationMinutes", durationMinutes);
         System.out.println("Nouvel exercice créé : " + title + " (id " + id + ")");
         return ResponseEntity.status(201).body(result);
+    }
+
+    @PostMapping("/exercises/{id}/start")
+    public ResponseEntity<?> start(@PathVariable long id, @RequestBody Map<String, Object> body) {
+        if (body.get("studentId") == null) {
+            return ResponseEntity.badRequest().body(Map.of("error", "studentId est obligatoire"));
+        }
+        long studentId = ((Number) body.get("studentId")).longValue();
+        List<Map<String, Object>> exercises = jdbcTemplate.queryForList("SELECT * FROM exercise WHERE id = ?", id);
+        if (exercises.isEmpty()) {
+            return ResponseEntity.status(404).body(Map.of("error", "Exercice introuvable"));
+        }
+        Integer duration = (Integer) exercises.get(0).get("duration_minutes");
+        if (duration == null) {
+            return ResponseEntity.badRequest().body(Map.of("error", "Cet exercice n'est pas minuté"));
+        }
+        if (jdbcTemplate.queryForList("SELECT * FROM student WHERE id = ?", studentId).isEmpty()) {
+            return ResponseEntity.status(404).body(Map.of("error", "Étudiant introuvable"));
+        }
+        List<Map<String, Object>> started = jdbcTemplate.queryForList(
+                "SELECT started_at FROM exercise_start WHERE exercise_id = ? AND student_id = ?", id, studentId);
+        java.time.LocalDateTime startedAt;
+        int status;
+        if (started.isEmpty()) {
+            startedAt = java.time.LocalDateTime.now();
+            jdbcTemplate.update("INSERT INTO exercise_start (exercise_id, student_id, started_at) VALUES (?, ?, ?)",
+                    id, studentId, java.sql.Timestamp.valueOf(startedAt));
+            status = 201;
+        } else {
+            startedAt = ((java.sql.Timestamp) started.get(0).get("started_at")).toLocalDateTime();
+            status = 200;
+        }
+        Map<String, Object> result = new HashMap<>();
+        result.put("exerciseId", id);
+        result.put("studentId", studentId);
+        result.put("startedAt", startedAt);
+        result.put("durationMinutes", duration);
+        result.put("endsAt", startedAt.plusMinutes(duration));
+        return ResponseEntity.status(status).body(result);
     }
 }

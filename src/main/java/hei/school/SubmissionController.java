@@ -29,9 +29,6 @@ public class SubmissionController {
     @Autowired
     private JavaMailSender mailSender;
 
-    @Autowired
-    private SmsSender smsSender;
-
     @PostMapping("/exercises/{id}/submissions")
     public ResponseEntity<?> submit(@PathVariable long id, @RequestBody Map<String, Object> body) {
         if (body.get("studentId") == null) {
@@ -61,28 +58,24 @@ public class SubmissionController {
             return ResponseEntity.status(409).body(Map.of("error", "Cet étudiant a déjà soumis cet exercice"));
         }
 
-               Map<String, Object> exercise = exercises.get(0);
-        LocalDate deadline = exercise.get("deadline") == null ? null : ((java.sql.Date) exercise.get("deadline")).toLocalDate();
+        LocalDate deadline = exercises.get(0).get("deadline") == null ? null
+                : ((java.sql.Date) exercises.get(0).get("deadline")).toLocalDate();
+        Integer duration = (Integer) exercises.get(0).get("duration_minutes");
         LocalDateTime now = LocalDateTime.now();
-        boolean late = Grading.isLate(deadline, now);
-
-        // timed exercise: the student must have opened it, and the time must not be over
-        if (exercise.get("duration_minutes") != null) {
-            int duration = ((Number) exercise.get("duration_minutes")).intValue();
+        if (duration != null) {
             List<Map<String, Object>> starts = jdbcTemplate.queryForList(
                     "SELECT started_at FROM exercise_start WHERE exercise_id = ? AND student_id = ?", id, studentId);
             if (starts.isEmpty()) {
                 return ResponseEntity.status(422).body(Map.of("error",
-                        "Exercice minuté : il faut d'abord l'ouvrir (POST /exercises/" + id + "/start)"));
+                        "Cet exercice est minuté : démarrez-le avec POST /exercises/" + id + "/start avant de soumettre"));
             }
             LocalDateTime startedAt = ((Timestamp) starts.get(0).get("started_at")).toLocalDateTime();
-            LocalDateTime endsAt = startedAt.plusMinutes(duration);
-            if (now.isAfter(endsAt)) {
+            if (now.isAfter(startedAt.plusMinutes(duration))) {
                 return ResponseEntity.status(422).body(Map.of("error",
-                        "Temps écoulé : la durée de " + duration + " minutes a expiré le " + endsAt.withNano(0)
-                                + " (exercice ouvert le " + startedAt.withNano(0) + "). Soumission refusée."));
+                        "Temps écoulé : l'exercice durait " + duration + " minutes et a été démarré à " + startedAt));
             }
         }
+        boolean late = deadline != null && now.toLocalDate().isAfter(deadline);
 
         jdbcTemplate.update(
                 "INSERT INTO submission (exercise_id, student_id, content, repo_url, submitted_at) VALUES (?, ?, ?, ?, ?)",
@@ -96,7 +89,6 @@ public class SubmissionController {
         result.put("message", late ? "Soumission enregistrée, mais en retard" : "Soumission enregistrée");
         return ResponseEntity.status(201).body(result);
     }
-
 
     @GetMapping("/submissions/{id}")
     public ResponseEntity<?> get(@PathVariable long id) {
@@ -117,14 +109,16 @@ public class SubmissionController {
         result.put("content", row.get("content"));
         result.put("repoUrl", row.get("repo_url"));
         result.put("submittedAt", submittedAt);
-        result.put("late", Grading.isLate(deadline, submittedAt));
-        result.put("daysLate", Grading.daysLate(deadline, submittedAt));
+        result.put("late", deadline != null && submittedAt.toLocalDate().isAfter(deadline));
         if (row.get("raw_points") != null) {
-            BigDecimal raw = (BigDecimal) row.get("raw_points");
-            BigDecimal max = (BigDecimal) row.get("max_points");
-            result.put("rawPoints", raw.doubleValue());
-            result.put("penaltyPercent", Grading.penaltyPercent(deadline, submittedAt));
-            result.put("grade", Grading.grade(raw, max, deadline, submittedAt));
+            double raw = ((BigDecimal) row.get("raw_points")).doubleValue();
+            double max = ((BigDecimal) row.get("max_points")).doubleValue();
+            result.put("rawPoints", raw);
+            long minutesLate = deadline == null ? 0
+                    : java.time.Duration.between(deadline.plusDays(1).atStartOfDay(), submittedAt).toMinutes();
+            long daysLate = minutesLate <= 0 ? 0 : (minutesLate + 1439) / 1440;
+            double penalty = Math.min(daysLate * 0.10, 0.50);
+            result.put("grade", Math.round(raw / max * 20 * (1 - penalty) * 10) / 10.0);
             result.put("feedback", row.get("feedback"));
         }
         return ResponseEntity.ok(result);
@@ -155,14 +149,16 @@ public class SubmissionController {
         jdbcTemplate.update("UPDATE submission SET raw_points = ?, feedback = ?, graded_at = now() WHERE id = ?",
                 points, feedback, id);
 
-        LocalDate deadline = ((java.sql.Date) row.get("deadline")).toLocalDate();
+        LocalDate deadline = row.get("deadline") == null ? null : ((java.sql.Date) row.get("deadline")).toLocalDate();
         LocalDateTime submittedAt = ((Timestamp) row.get("submitted_at")).toLocalDateTime();
-        boolean late = Grading.isLate(deadline, submittedAt);
-        long daysLate = Grading.daysLate(deadline, submittedAt);
-        int penaltyPercent = Grading.penaltyPercent(deadline, submittedAt);
+        boolean late = deadline != null && submittedAt.toLocalDate().isAfter(deadline);
 
-        // note sur 20, pénalité de retard comprise
-        BigDecimal grade = Grading.grade(points, max, deadline, submittedAt);
+        // grade out of 20, minus 10% per started day of delay (max 50%)
+        long minutesLate = deadline == null ? 0
+                : java.time.Duration.between(deadline.plusDays(1).atStartOfDay(), submittedAt).toMinutes();
+        long daysLate = minutesLate <= 0 ? 0 : (minutesLate + 1439) / 1440;
+        double penalty = Math.min(daysLate * 0.10, 0.50);
+        double grade = Math.round(points / max * 20 * (1 - penalty) * 10) / 10.0;
 
         // notify the student by email
         String fullName = (String) row.get("full_name");
@@ -174,9 +170,6 @@ public class SubmissionController {
         message.setSubject("Kilasy : nouvelle note pour " + title);
         String text = "Bonjour " + firstName + ",\n\n"
                 + "Ta note pour « " + title + " » est disponible : " + grade + "/20.\n";
-        if (penaltyPercent > 0) {
-            text += "Rendu avec " + daysLate + " jour(s) de retard : pénalité de " + penaltyPercent + " % appliquée.\n";
-        }
         if (feedback != null && !feedback.isBlank()) {
             text += "\nCommentaire de l'enseignant : " + feedback + "\n";
         }
@@ -185,17 +178,9 @@ public class SubmissionController {
         mailSender.send(message);
         System.out.println("Email de note envoyé à " + row.get("email"));
 
-
-        // notify the student by SMS: a failure must not cancel the grade
-        String phone = (String) row.get("phone");
-        if (phone != null && !phone.isBlank()) {
-            try {
-                smsSender.send(phone, "Votre note pour « " + title + " » est disponible : "
-                        + grade.toPlainString().replace('.', ',') + "/20.");
-            } catch (Exception e) {
-                System.out.println("[SMS] Échec de l'envoi à " + phone + " : " + e.getMessage());
-            }
-        }
+        // notify the student by SMS (simulated: the provider is not chosen yet)
+        System.out.println("[SMS] " + row.get("phone") + " : Votre note pour « " + title
+                + " » est disponible : " + String.valueOf(grade).replace('.', ',') + "/20.");
 
         Map<String, Object> result = new HashMap<>();
         result.put("id", id);
@@ -203,8 +188,6 @@ public class SubmissionController {
         result.put("maxPoints", max);
         result.put("grade", grade);
         result.put("late", late);
-        result.put("daysLate", daysLate);
-        result.put("penaltyPercent", penaltyPercent);
         result.put("feedback", feedback);
         return ResponseEntity.ok(result);
     }

@@ -1,10 +1,6 @@
 package hei.school;
 
 import java.math.BigDecimal;
-import java.sql.Date;
-import java.sql.Timestamp;
-import java.time.LocalDate;
-import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 
@@ -26,30 +22,36 @@ public class CsvExport {
     @GetMapping("/exports/grades.csv")
     public ResponseEntity<String> export() {
         List<Map<String, Object>> rows = jdbcTemplate.queryForList(
-                "SELECT st.reference, st.full_name, st.email, st.cohort, e.title, e.deadline, s.submitted_at, s.raw_points, e.max_points "
+                "SELECT st.reference, st.full_name, st.email, st.cohort, e.title, e.deadline, s.submitted_at, s.raw_points, e.max_points, "
+                        + "(s.submitted_at::date > e.deadline) AS late "
                         + "FROM submission s JOIN student st ON st.id = s.student_id JOIN exercise e ON e.id = s.exercise_id "
                         + "ORDER BY st.full_name, e.deadline");
 
         StringBuilder csv = new StringBuilder();
         csv.append("reference;etudiant;email;promotion;exercice;echeance;soumis_le;en_retard;note_sur_20\n");
         for (Map<String, Object> row : rows) {
-            LocalDate deadline = row.get("deadline") == null ? null : ((Date) row.get("deadline")).toLocalDate();
-            LocalDateTime submittedAt = ((Timestamp) row.get("submitted_at")).toLocalDateTime();
-            boolean late = Grading.isLate(deadline, submittedAt);
             String note = "";
             if (row.get("raw_points") != null) {
-                BigDecimal grade = Grading.grade((BigDecimal) row.get("raw_points"), (BigDecimal) row.get("max_points"),
-                        deadline, submittedAt);
-                note = grade.toPlainString().replace('.', ',');
+                double n = ((BigDecimal) row.get("raw_points")).doubleValue()
+                        / ((BigDecimal) row.get("max_points")).doubleValue() * 20;
+                java.time.LocalDate deadline = row.get("deadline") == null ? null
+                        : ((java.sql.Date) row.get("deadline")).toLocalDate();
+                java.time.LocalDateTime submittedAt = ((java.sql.Timestamp) row.get("submitted_at")).toLocalDateTime();
+                long minutesLate = deadline == null ? 0
+                        : java.time.Duration.between(deadline.plusDays(1).atStartOfDay(), submittedAt).toMinutes();
+                long daysLate = minutesLate <= 0 ? 0 : (minutesLate + 1439) / 1440;
+                n = n * (1 - Math.min(daysLate * 0.10, 0.50));
+                n = Math.floor(n * 10) / 10;
+                note = String.valueOf(n).replace('.', ',');
             }
             csv.append(row.get("reference")).append(';')
                     .append(row.get("full_name")).append(';')
                     .append(row.get("email")).append(';')
                     .append(row.get("cohort")).append(';')
                     .append(row.get("title")).append(';')
-                    .append(deadline == null ? "" : deadline).append(';')
+                    .append(row.get("deadline") == null ? "" : row.get("deadline")).append(';')
                     .append(row.get("submitted_at")).append(';')
-                    .append(late ? "oui" : "non").append(';')
+                    .append(Boolean.TRUE.equals(row.get("late")) ? "oui" : "non").append(';')
                     .append(note).append('\n');
         }
 
